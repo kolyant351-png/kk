@@ -1,0 +1,581 @@
+import tkinter as tk
+from tkinter import ttk, filedialog, scrolledtext, messagebox
+import os
+import re
+import json
+import csv
+import email
+from email import policy
+from email.parser import BytesParser
+import base64
+import hashlib
+from collections import defaultdict
+from datetime import datetime
+from pathlib import Path
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+class SensitiveDataScanner:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("МАЛА - Модульный Анализатор Личного Архива v2.0")
+        self.root.geometry("1800x1000")
+        
+        self.selected_folder = None
+        self.all_results = []
+        self.is_scanning = False
+        self.scan_logs = []
+        self.stats = {
+            'files_total': 0,
+            'files_processed': 0,
+            'items_found': 0
+        }
+        
+        self.PATTERNS = {
+            "Email:Password": r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}:[^\s]+",
+            
+            "Bitcoin (BTC)": r"\b[13][a-km-zA-HJ-NP-Z1-9]{25,34}\b",
+            "Ethereum (ETH)": r"\b0x[a-fA-F0-9]{40}\b",
+            "Solana (SOL)": r"\b[1-9A-HJ-NP-Za-km-z]{32,44}\b",
+            "Tron (TRX)": r"\bT[A-Za-z1-9]{33}\b",
+            "Dogecoin (DOGE)": r"\bD[5-9A-HJ-NP-U][1-9A-HJ-NP-Za-km-z]{32}\b",
+            "Litecoin (LTC)": r"\b[LM][a-km-zA-HJ-NP-Z1-9]{26,33}\b",
+            "Ripple (XRP)": r"\br[a-zA-Z0-9]{24,34}\b",
+            "Cardano (ADA)": r"\baddr1[a-z0-9]{58}\b",
+            "Polkadot (DOT)": r"\b1[0-9a-zA-Z]{47}\b",
+            "Monero (XMR)": r"\b4[0-9AB][1-9A-HJ-NP-Za-km-z]{93}\b",
+            "Binance (BNB)": r"\bbnb1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{38}\b",
+            "Polygon (MATIC)": r"\b0x[a-fA-F0-9]{40}\b",
+            "Avalanche (AVAX)": r"\bX-avax1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{38}\b",
+            
+            "Криптовалюты (упоминания)": r"\b(bitcoin|btc|ethereum|eth|bnb|usdt|tether|tron|trx|monero|xmr|solana|sol|dogecoin|doge|litecoin|ltc|ripple|xrp|cardano|ada|polkadot|dot|avalanche|avax|chainlink|link|uniswap|uni|polygon|matic|stellar|xlm|cosmos|atom|algorand|algo|vechain|vet|filecoin|fil|hedera|hbar|near|elrond|egld|fantom|ftm|aptos|apt|optimism|op|arbitrum|arb|wallet|seed|mnemonic|private\s+key)\b",
+            
+            "Seed-фразы (BIP39)": r"\b(?:[a-z]{3,}\s){11,23}[a-z]{3,}\b",
+            
+            "Amazon Gift Card": r"\b[A-Z0-9]{4}-[A-Z0-9]{6}-[A-Z0-9]{4}\b",
+            "Steam Key": r"\b[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}\b",
+            "Google Play": r"\b[A-Z0-9]{16}\b",
+            "iTunes Card": r"\b[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}\b",
+            "Xbox Code": r"\b[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}\b",
+            "PlayStation": r"\b[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}\b",
+            "Netflix Code": r"\b[A-Z0-9]{11}\b",
+            "Spotify Premium": r"\b[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}\b",
+            "Roblox Card": r"\b[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}\b",
+            "Nintendo eShop": r"\b[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}\b",
+            "Visa Gift Card": r"\b(?:\d{4}[\s\-]?){3}\d{4}\b",
+            "Mastercard Gift": r"\b(?:\d{4}[\s\-]?){3}\d{4}\b",
+            "Discord Nitro": r"\b[a-zA-Z0-9]{16,24}\b",
+            "Epic Games": r"\b[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}-[A-Z0-9]{5}\b",
+            "Blizzard Battle.net": r"\b[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}\b",
+            "Uber Gift Card": r"\b[A-Z0-9]{12,16}\b",
+            "Starbucks Card": r"\b[0-9]{16}\b",
+            "Target Gift Card": r"\b[0-9]{15}\b",
+            "Walmart eGift": r"\b[0-9]{16}\b",
+            
+            "Gift Cards (общие)": r"(?:gift\s*card|voucher|redeem|activation\s*code|promo\s*code|coupon)[:\s=]+[A-Z0-9\-]{6,}",
+            
+            "API ключи": r"(?:api[_\s]?key|token|bearer)[=:\s]+[a-zA-Z0-9_\-]{16,}",
+            "AWS Access Key": r"\bAKIA[0-9A-Z]{16}\b",
+            "Stripe API Key": r"\bsk_live_[0-9a-zA-Z]{24,}\b",
+            "OpenAI API Key": r"\bsk-[a-zA-Z0-9]{48}\b",
+            "GitHub Token": r"\bghp_[a-zA-Z0-9]{36}\b",
+            "Slack Token": r"\bxox[baprs]-[0-9a-zA-Z\-]{10,}\b",
+            "Twilio API Key": r"\bSK[0-9a-f]{32}\b",
+            
+            "PEM Сертификаты": r"-----BEGIN\s+(?:CERTIFICATE|PRIVATE\s+KEY|RSA\s+PRIVATE\s+KEY|PUBLIC\s+KEY)-----[\s\S]*?-----END\s+(?:CERTIFICATE|PRIVATE\s+KEY|RSA\s+PRIVATE\s+KEY|PUBLIC\s+KEY)-----",
+            "PGP/GPG ключи": r"-----BEGIN\s+PGP\s+(?:MESSAGE|PUBLIC\s+KEY\s+BLOCK|PRIVATE\s+KEY\s+BLOCK|SIGNATURE)-----[\s\S]*?-----END\s+PGP\s+(?:MESSAGE|PUBLIC\s+KEY\s+BLOCK|PRIVATE\s+KEY\s+BLOCK|SIGNATURE)-----",
+            "JWT токены": r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
+            
+            "Банковские карты": r"\b(?:\d{4}[\s\-]?){3}\d{4}\b",
+            "CVV коды": r"\b\d{3,4}\b",
+            "IBAN": r"\b[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}\b",
+            "SWIFT/BIC": r"\b[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?\b",
+            
+            "Base64": r"[A-Za-z0-9+/]{40,}={0,2}",
+            "Base58": r"[123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz]{26,44}",
+            "Base32": r"\b[A-Z2-7]{16,}\b",
+            "Base85": r"[!-u]{20,}",
+            "Base52": r"\b[A-Za-z]{20,}\b",
+            "Hex": r"\b[a-fA-F0-9]{32,64}\b",
+            "MD5": r"\b[a-fA-F0-9]{32}\b",
+            "SHA1": r"\b[a-fA-F0-9]{40}\b",
+            "SHA256": r"\b[a-fA-F0-9]{64}\b",
+            "UUID": r"\b[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\b",
+            
+            "HTML ссылки": r"<a\s+href=[\"'](https?://[^\"']+)[\"']",
+            "URL-encoding": r"%[0-9A-Fa-f]{2}(?:%[0-9A-Fa-f]{2}){2,}",
+            "HTML Entities": r"&(?:lt|gt|amp|quot|#x27|#[0-9]{2,4});",
+        }
+        
+        self.setup_ui()
+    
+    def setup_ui(self):
+        top_frame = ttk.Frame(self.root)
+        top_frame.pack(fill=tk.X, padx=10, pady=5)
+        
+        ttk.Label(top_frame, text="Папка:").grid(row=0, column=0, sticky=tk.W, padx=5)
+        self.folder_var = tk.StringVar()
+        ttk.Entry(top_frame, textvariable=self.folder_var, width=50).grid(row=0, column=1, padx=5)
+        ttk.Button(top_frame, text="Выбрать", command=self.select_folder).grid(row=0, column=2, padx=5)
+        
+        ttk.Label(top_frame, text="Рекурсивно:").grid(row=0, column=3, sticky=tk.W, padx=5)
+        self.recursive_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(top_frame, variable=self.recursive_var).grid(row=0, column=4, sticky=tk.W)
+        
+        ttk.Label(top_frame, text="Потоков:").grid(row=0, column=5, sticky=tk.W, padx=5)
+        self.threads_var = tk.IntVar(value=4)
+        ttk.Spinbox(top_frame, from_=1, to=16, textvariable=self.threads_var, width=5).grid(row=0, column=6, padx=5)
+        
+        cat_frame = ttk.LabelFrame(self.root, text="Категории для поиска")
+        cat_frame.pack(fill=tk.X, padx=10, pady=5)
+        
+        cat_grid = ttk.Frame(cat_frame)
+        cat_grid.pack(fill=tk.X, padx=5, pady=5)
+        
+        self.cat_crypto = tk.BooleanVar(value=True)
+        self.cat_seeds = tk.BooleanVar(value=True)
+        self.cat_gift = tk.BooleanVar(value=True)
+        self.cat_cards = tk.BooleanVar(value=True)
+        self.cat_creds = tk.BooleanVar(value=True)
+        self.cat_tokens = tk.BooleanVar(value=True)
+        self.cat_certs = tk.BooleanVar(value=True)
+        self.cat_promos = tk.BooleanVar(value=True)
+        self.cat_hashes = tk.BooleanVar(value=True)
+        self.cat_encoding = tk.BooleanVar(value=True)
+        
+        ttk.Checkbutton(cat_grid, text="Крипто-адреса", variable=self.cat_crypto).grid(row=0, column=0, sticky=tk.W, padx=5)
+        ttk.Checkbutton(cat_grid, text="Seed фразы", variable=self.cat_seeds).grid(row=0, column=1, sticky=tk.W, padx=5)
+        ttk.Checkbutton(cat_grid, text="Gift Cards", variable=self.cat_gift).grid(row=0, column=2, sticky=tk.W, padx=5)
+        ttk.Checkbutton(cat_grid, text="Банковские карты", variable=self.cat_cards).grid(row=0, column=3, sticky=tk.W, padx=5)
+        ttk.Checkbutton(cat_grid, text="Email:Password", variable=self.cat_creds).grid(row=0, column=4, sticky=tk.W, padx=5)
+        
+        ttk.Checkbutton(cat_grid, text="API Токены", variable=self.cat_tokens).grid(row=1, column=0, sticky=tk.W, padx=5)
+        ttk.Checkbutton(cat_grid, text="Сертификаты", variable=self.cat_certs).grid(row=1, column=1, sticky=tk.W, padx=5)
+        ttk.Checkbutton(cat_grid, text="Промокоды", variable=self.cat_promos).grid(row=1, column=2, sticky=tk.W, padx=5)
+        ttk.Checkbutton(cat_grid, text="Хэши", variable=self.cat_hashes).grid(row=1, column=3, sticky=tk.W, padx=5)
+        ttk.Checkbutton(cat_grid, text="Кодировки", variable=self.cat_encoding).grid(row=1, column=4, sticky=tk.W, padx=5)
+        
+        btn_frame = ttk.Frame(self.root)
+        btn_frame.pack(fill=tk.X, padx=10, pady=5)
+        
+        self.start_btn = ttk.Button(btn_frame, text="▶ Начать сканирование", command=self.start_scan)
+        self.start_btn.pack(side=tk.LEFT, padx=5)
+        
+        self.stop_btn = ttk.Button(btn_frame, text="⏹ Остановить", command=self.stop_scan, state=tk.DISABLED)
+        self.stop_btn.pack(side=tk.LEFT, padx=5)
+        
+        ttk.Button(btn_frame, text="📄 Очистить", command=self.clear_results).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="💾 Экспорт JSON", command=lambda: self.export('json')).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="📊 Экспорт CSV", command=lambda: self.export('csv')).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="📝 Экспорт TXT", command=lambda: self.export('txt')).pack(side=tk.LEFT, padx=5)
+        ttk.Button(btn_frame, text="💾 Сохранить логи", command=self.save_logs).pack(side=tk.LEFT, padx=5)
+        
+        stats_frame = ttk.LabelFrame(self.root, text="Статистика")
+        stats_frame.pack(fill=tk.X, padx=10, pady=5)
+        
+        stats_grid = ttk.Frame(stats_frame)
+        stats_grid.pack(fill=tk.X, padx=5, pady=5)
+        
+        ttk.Label(stats_grid, text="Файлов:").grid(row=0, column=0, sticky=tk.W, padx=5)
+        self.stat_total = tk.StringVar(value="0")
+        ttk.Label(stats_grid, textvariable=self.stat_total, font=('Arial', 10, 'bold')).grid(row=0, column=1, sticky=tk.W, padx=5)
+        
+        ttk.Label(stats_grid, text="Обработано:").grid(row=0, column=2, sticky=tk.W, padx=5)
+        self.stat_processed = tk.StringVar(value="0")
+        ttk.Label(stats_grid, textvariable=self.stat_processed, font=('Arial', 10, 'bold')).grid(row=0, column=3, sticky=tk.W, padx=5)
+        
+        ttk.Label(stats_grid, text="Найдено:").grid(row=0, column=4, sticky=tk.W, padx=5)
+        self.stat_found = tk.StringVar(value="0")
+        ttk.Label(stats_grid, textvariable=self.stat_found, font=('Arial', 10, 'bold'), foreground='green').grid(row=0, column=5, sticky=tk.W, padx=5)
+        
+        self.progress_var = tk.IntVar()
+        self.progress = ttk.Progressbar(self.root, variable=self.progress_var, maximum=100)
+        self.progress.pack(fill=tk.X, padx=10, pady=5)
+        
+        notebook = ttk.Notebook(self.root)
+        notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=(5, 0))
+        
+        results_tab = ttk.Frame(notebook)
+        notebook.add(results_tab, text="Результаты")
+        
+        filter_frame = ttk.Frame(results_tab)
+        filter_frame.pack(fill=tk.X, padx=5, pady=5)
+        
+        ttk.Label(filter_frame, text="Фильтр по категории:").pack(side=tk.LEFT, padx=5)
+        self.filter_var = tk.StringVar(value="Все")
+        filter_combo = ttk.Combobox(filter_frame, textvariable=self.filter_var, width=25, state='readonly')
+        filter_combo['values'] = (
+            'Все',
+            '--- Криптовалюты ---',
+            'Криптовалюта',
+            'Seed-фразы',
+            '--- Подарочные карты ---',
+            'Подарочные карты',
+            '--- Банковские данные ---',
+            'Банковские карты',
+            '--- Токены и ключи ---',
+            'API Токены',
+            'Логины и пароли',
+            '--- Сертификаты ---',
+            'Сертификаты',
+            '--- Кодировки ---',
+            'Кодировки',
+            'Хэши'
+        )
+        filter_combo.pack(side=tk.LEFT, padx=5)
+        filter_combo.bind('<<ComboboxSelected>>', lambda e: self.apply_filter())
+        
+        columns = ('Тип', 'Категория', 'Значение', 'Файл')
+        self.tree = ttk.Treeview(results_tab, columns=columns, show='headings', height=15)
+        
+        self.tree.heading('Тип', text='Тип')
+        self.tree.heading('Категория', text='Категория')
+        self.tree.heading('Значение', text='Значение')
+        self.tree.heading('Файл', text='Файл')
+        
+        self.tree.column('Тип', width=150)
+        self.tree.column('Категория', width=150)
+        self.tree.column('Значение', width=600)
+        self.tree.column('Файл', width=300)
+        
+        vsb = ttk.Scrollbar(results_tab, orient="vertical", command=self.tree.yview)
+        hsb = ttk.Scrollbar(results_tab, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(5, 0), pady=5)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y, pady=5)
+        
+        words_tab = ttk.Frame(notebook)
+        notebook.add(words_tab, text="Список слов")
+        
+        words_info = ttk.Label(words_tab, text="Введите список слов для дополнительной фильтрации (по одному на строку)")
+        words_info.pack(fill=tk.X, padx=5, pady=5)
+        
+        self.words_text = scrolledtext.ScrolledText(words_tab, width=80, wrap=tk.WORD)
+        self.words_text.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        
+        logs_frame = ttk.LabelFrame(self.root, text="Логи")
+        logs_frame.pack(fill=tk.BOTH, padx=10, pady=(5, 5))
+        
+        self.log_text = scrolledtext.ScrolledText(logs_frame, height=8, wrap=tk.WORD)
+        self.log_text.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        
+        self.status_var = tk.StringVar(value="Готов к работе")
+        status_bar = ttk.Label(self.root, textvariable=self.status_var, relief=tk.SUNKEN, anchor=tk.W)
+        status_bar.pack(fill=tk.X, padx=10, pady=(0, 5))
+    
+    def log(self, message):
+        timestamp = datetime.now().strftime('%H:%M:%S')
+        log_entry = f"[{timestamp}] {message}"
+        self.scan_logs.append(log_entry)
+        self.log_text.insert(tk.END, log_entry + '\n')
+        self.log_text.see(tk.END)
+        self.root.update_idletasks()
+    
+    def select_folder(self):
+        folder = filedialog.askdirectory(title="Выберите папку для сканирования")
+        if folder:
+            self.folder_var.set(folder)
+            self.selected_folder = folder
+            self.log(f"Выбрана папка: {folder}")
+    
+    def start_scan(self):
+        folder = self.folder_var.get()
+        if not folder or not os.path.exists(folder):
+            messagebox.showerror("Ошибка", "Выберите корректную папку")
+            return
+        
+        self.is_scanning = True
+        self.scan_logs = []
+        self.all_results = []
+        self.stats = {'files_total': 0, 'files_processed': 0, 'items_found': 0}
+        
+        self.start_btn.config(state=tk.DISABLED)
+        self.stop_btn.config(state=tk.NORMAL)
+        self.status_var.set("Сканирование...")
+        
+        self.log("=" * 60)
+        self.log("Начало сканирования")
+        self.log(f"Папка: {folder}")
+        self.log(f"Рекурсивно: {self.recursive_var.get()}")
+        
+        thread = threading.Thread(target=self.scan_thread, args=(folder,), daemon=True)
+        thread.start()
+    
+    def stop_scan(self):
+        self.is_scanning = False
+        self.log("Остановка пользователем...")
+        self.status_var.set("Остановлено")
+        self.start_btn.config(state=tk.NORMAL)
+        self.stop_btn.config(state=tk.DISABLED)
+    
+    def scan_thread(self, folder):
+        try:
+            files = []
+            self.log("Поиск файлов...")
+            
+            if self.recursive_var.get():
+                for root, dirs, filenames in os.walk(folder):
+                    for filename in filenames:
+                        if filename.endswith(('.txt', '.json', '.eml')):
+                            files.append(os.path.join(root, filename))
+            else:
+                for filename in os.listdir(folder):
+                    filepath = os.path.join(folder, filename)
+                    if os.path.isfile(filepath) and filename.endswith(('.txt', '.json', '.eml')):
+                        files.append(filepath)
+            
+            self.stats['files_total'] = len(files)
+            self.stat_total.set(str(len(files)))
+            self.log(f"Найдено файлов: {len(files)}")
+            
+            num_threads = self.threads_var.get()
+            self.log(f"Использование потоков: {num_threads}")
+            
+            files_processed = 0
+            with ThreadPoolExecutor(max_workers=num_threads) as executor:
+                future_to_file = {executor.submit(self.scan_file, file_path): file_path for file_path in files}
+                
+                for future in as_completed(future_to_file):
+                    if not self.is_scanning:
+                        executor.shutdown(wait=False, cancel_futures=True)
+                        break
+                    
+                    file_path = future_to_file[future]
+                    try:
+                        future.result()
+                    except Exception as e:
+                        self.log(f"Ошибка при обработке {Path(file_path).name}: {str(e)}")
+                    
+                    files_processed += 1
+                    progress = int(files_processed / len(files) * 100)
+                    self.root.after(0, lambda p=progress: self.progress_var.set(p))
+                    self.root.after(0, lambda f=Path(file_path).name: self.status_var.set(f"Обработка: {f}"))
+                    self.stats['files_processed'] = files_processed
+                    self.root.after(0, lambda: self.stat_processed.set(str(self.stats['files_processed'])))
+            
+            self.log(f"Сканирование завершено. Найдено элементов: {self.stats['items_found']}")
+            self.status_var.set("Готов")
+            self.apply_filter()
+            
+        except Exception as e:
+            self.log(f"Ошибка: {str(e)}")
+            messagebox.showerror("Ошибка", f"Ошибка сканирования: {str(e)}")
+        finally:
+            self.start_btn.config(state=tk.NORMAL)
+            self.stop_btn.config(state=tk.DISABLED)
+            self.progress_var.set(0)
+    
+    def scan_file(self, file_path):
+        try:
+            if file_path.endswith('.eml'):
+                content = self.parse_eml(file_path)
+            elif file_path.endswith('.json'):
+                with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+                    data = json.load(f)
+                    content = json.dumps(data, indent=2)
+            else:
+                with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+                    content = f.read()
+            
+            enabled_patterns = {}
+            if self.cat_crypto.get():
+                enabled_patterns.update({k: v for k, v in self.PATTERNS.items() if 'адреса' in k or k == 'Криптовалюта'})
+            if self.cat_seeds.get():
+                enabled_patterns['Seed-фразы'] = self.PATTERNS['Seed-фразы']
+            if self.cat_gift.get() or self.cat_promos.get():
+                enabled_patterns['Промо-коды'] = self.PATTERNS['Промо-коды']
+            if self.cat_cards.get():
+                enabled_patterns.update({k: v for k, v in self.PATTERNS.items() if 'карт' in k or 'IBAN' in k or 'SWIFT' in k})
+            if self.cat_creds.get():
+                enabled_patterns['Email:Password'] = self.PATTERNS['Email:Password']
+            if self.cat_tokens.get():
+                enabled_patterns.update({k: v for k, v in self.PATTERNS.items() if 'токен' in k or 'ключи' in k})
+            if self.cat_certs.get():
+                enabled_patterns['Сертификаты'] = self.PATTERNS['Сертификаты']
+            if self.cat_hashes.get():
+                enabled_patterns.update({k: v for k, v in self.PATTERNS.items() if 'MD5' in k or 'SHA' in k})
+            if self.cat_encoding.get():
+                enabled_patterns.update({k: v for k, v in self.PATTERNS.items() if 'Base' in k or 'UUID' in k})
+            
+            for category, pattern in enabled_patterns.items():
+                matches = re.finditer(pattern, content, re.IGNORECASE | re.DOTALL)
+                for match in matches:
+                    matched_text = match.group(0)
+                    if len(matched_text) > 200:
+                        matched_text = matched_text[:200] + "..."
+                    
+                    result = {
+                        'type': category,
+                        'category': self.get_category_group(category),
+                        'value': matched_text,
+                        'file': os.path.basename(file_path),
+                        'path': file_path
+                    }
+                    self.all_results.append(result)
+                    self.stats['items_found'] += 1
+                    self.stat_found.set(str(self.stats['items_found']))
+        
+        except Exception as e:
+            self.log(f"Ошибка при обработке {os.path.basename(file_path)}: {str(e)}")
+    
+    def get_category_group(self, cat_type):
+        if any(crypto in cat_type for crypto in ['BTC', 'ETH', 'SOL', 'TRX', 'DOGE', 'LTC', 'XRP', 'ADA', 'DOT', 'XMR', 'BNB', 'MATIC', 'AVAX', 'Криптовалюты']):
+            return 'Криптовалюта'
+        elif 'Seed-фразы' in cat_type:
+            return 'Seed-фразы'
+        elif any(brand in cat_type for brand in ['Amazon', 'Steam', 'Google Play', 'iTunes', 'Xbox', 'PlayStation', 'Netflix', 'Spotify', 'Roblox', 'Nintendo', 'Visa Gift', 'Mastercard', 'Discord', 'Epic', 'Blizzard', 'Uber', 'Starbucks', 'Target', 'Walmart', 'Gift Cards']):
+            return 'Подарочные карты'
+        elif 'карт' in cat_type or 'IBAN' in cat_type or 'SWIFT' in cat_type or 'CVV' in cat_type:
+            return 'Банковские карты'
+        elif 'Email:Password' in cat_type:
+            return 'Логины и пароли'
+        elif any(token in cat_type for token in ['API', 'AWS', 'Stripe', 'OpenAI', 'GitHub', 'Slack', 'Twilio', 'JWT']):
+            return 'API Токены'
+        elif 'Сертификаты' in cat_type or 'PGP' in cat_type or 'GPG' in cat_type:
+            return 'Сертификаты'
+        elif 'MD5' in cat_type or 'SHA' in cat_type or 'Hex' in cat_type:
+            return 'Хэши'
+        elif 'Base' in cat_type or 'UUID' in cat_type or 'encoding' in cat_type or 'Entities' in cat_type:
+            return 'Кодировки'
+        else:
+            return 'Прочее'
+    
+    def parse_eml(self, file_path):
+        try:
+            with open(file_path, 'rb') as f:
+                msg = BytesParser(policy=policy.default).parse(f)
+            
+            content_parts = []
+            content_parts.append(f"From: {msg.get('From', '')}")
+            content_parts.append(f"To: {msg.get('To', '')}")
+            content_parts.append(f"Subject: {msg.get('Subject', '')}")
+            
+            if msg.is_multipart():
+                for part in msg.walk():
+                    content_type = part.get_content_type()
+                    if content_type == "text/plain" or content_type == "text/html":
+                        try:
+                            payload = part.get_payload(decode=True)
+                            if payload and isinstance(payload, bytes):
+                                content_parts.append(payload.decode('utf-8', errors='ignore'))
+                        except:
+                            pass
+            else:
+                try:
+                    payload = msg.get_payload(decode=True)
+                    if payload and isinstance(payload, bytes):
+                        content_parts.append(payload.decode('utf-8', errors='ignore'))
+                except:
+                    pass
+            
+            return '\n'.join(content_parts)
+        except Exception as e:
+            return f"Ошибка парсинга EML: {str(e)}"
+    
+    def apply_filter(self):
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        
+        filter_value = self.filter_var.get()
+        
+        if filter_value.startswith('---'):
+            return
+        
+        for result in self.all_results:
+            if filter_value == "Все" or result['category'] == filter_value:
+                self.tree.insert('', tk.END, values=(
+                    result['type'],
+                    result['category'],
+                    result['value'],
+                    result['file']
+                ))
+    
+    def clear_results(self):
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        self.all_results = []
+        self.log_text.delete(1.0, tk.END)
+        self.scan_logs = []
+        self.stats = {'files_total': 0, 'files_processed': 0, 'items_found': 0}
+        self.stat_total.set("0")
+        self.stat_processed.set("0")
+        self.stat_found.set("0")
+        self.progress_var.set(0)
+        self.status_var.set("Готов к работе")
+        self.log("Результаты очищены")
+    
+    def export(self, format_type):
+        if not self.all_results:
+            messagebox.showinfo("Информация", "Нет результатов для экспорта")
+            return
+        
+        if format_type == 'json':
+            file_path = filedialog.asksaveasfilename(
+                defaultextension=".json",
+                filetypes=[("JSON files", "*.json"), ("All files", "*.*")]
+            )
+            if file_path:
+                with open(file_path, 'w', encoding='utf-8') as f:
+                    json.dump(self.all_results, f, ensure_ascii=False, indent=2)
+                self.log(f"Экспорт JSON: {file_path}")
+                messagebox.showinfo("Успешно", f"Экспортировано в:\n{file_path}")
+        
+        elif format_type == 'csv':
+            file_path = filedialog.asksaveasfilename(
+                defaultextension=".csv",
+                filetypes=[("CSV files", "*.csv"), ("All files", "*.*")]
+            )
+            if file_path:
+                with open(file_path, 'w', encoding='utf-8', newline='') as f:
+                    writer = csv.DictWriter(f, fieldnames=['type', 'category', 'value', 'file', 'path'])
+                    writer.writeheader()
+                    writer.writerows(self.all_results)
+                self.log(f"Экспорт CSV: {file_path}")
+                messagebox.showinfo("Успешно", f"Экспортировано в:\n{file_path}")
+        
+        elif format_type == 'txt':
+            file_path = filedialog.asksaveasfilename(
+                defaultextension=".txt",
+                filetypes=[("Text files", "*.txt"), ("All files", "*.*")]
+            )
+            if file_path:
+                with open(file_path, 'w', encoding='utf-8') as f:
+                    f.write(f"Отчёт о сканировании\n")
+                    f.write(f"Дата: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+                    f.write(f"Всего найдено: {len(self.all_results)}\n\n")
+                    for result in self.all_results:
+                        f.write(f"Тип: {result['type']}\n")
+                        f.write(f"Категория: {result['category']}\n")
+                        f.write(f"Значение: {result['value']}\n")
+                        f.write(f"Файл: {result['file']}\n")
+                        f.write("-" * 80 + "\n")
+                self.log(f"Экспорт TXT: {file_path}")
+                messagebox.showinfo("Успешно", f"Экспортировано в:\n{file_path}")
+    
+    def save_logs(self):
+        if not self.scan_logs:
+            messagebox.showinfo("Информация", "Нет логов для сохранения")
+            return
+        
+        file_path = filedialog.asksaveasfilename(
+            defaultextension=".txt",
+            filetypes=[("Text files", "*.txt"), ("All files", "*.*")]
+        )
+        
+        if file_path:
+            try:
+                with open(file_path, 'w', encoding='utf-8') as f:
+                    f.write('\n'.join(self.scan_logs))
+                self.log(f"Логи сохранены: {file_path}")
+                messagebox.showinfo("Успешно", f"Логи сохранены в:\n{file_path}")
+            except Exception as e:
+                messagebox.showerror("Ошибка", f"Не удалось сохранить файл:\n{str(e)}")
+
+def main():
+    root = tk.Tk()
+    app = SensitiveDataScanner(root)
+    root.mainloop()
+
+if __name__ == "__main__":
+    main()
